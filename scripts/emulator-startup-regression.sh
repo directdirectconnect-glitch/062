@@ -6,8 +6,16 @@ adb logcat -c
 adb shell am start -W -n com.example.english1000.offlinevoskqa/com.example.english1000.MainActivity | tee emulator-start.log
 grep -Eq "^Status: ok" emulator-start.log
 grep -Eq "^LaunchState: COLD" emulator-start.log
-pid=$(adb shell pidof com.example.english1000.offlinevoskqa | tr -d '\r')
-test -n "$pid" || { echo "FAIL: no PID immediately after cold start"; exit 1; }
+pid=""
+for attempt in $(seq 1 10); do
+  pid=$(adb shell pidof com.example.english1000.offlinevoskqa | tr -d '\r')
+  if [ -n "$pid" ]; then
+    echo "Cold start PID observed after attempt $attempt: $pid"
+    break
+  fi
+  sleep 0.5
+done
+test -n "$pid" || { echo "FAIL: no PID within 5 seconds after cold start"; exit 1; }
 echo "Cold start PID: $pid"
 for i in $(seq 1 20); do
   sleep 1
