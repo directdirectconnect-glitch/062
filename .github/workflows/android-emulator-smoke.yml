@@ -2,7 +2,7 @@ name: Android emulator startup crash regression
 on:
   workflow_dispatch:
   push:
-    branches: ["ci/fix-emulator-kvm-boot-44896568634", "build/englishwords-1.0.24", "fix/englishwords-1.0.24-lazy-voice", "fix/englishwords-1.0.24-voice-lifecycle", "ci/retest-englishwords-1.0.24-voicefix-4973ced4"]
+    branches: ["ci/fix-emulator-kvm-boot-44896568634", "build/englishwords-1.0.24", "fix/englishwords-1.0.24-lazy-voice", "fix/englishwords-1.0.24-voice-lifecycle", "ci/retest-englishwords-1.0.24-voicefix-4973ced4", "ci/harden-emulator-cold-pid-20261205"]
     paths:
       - "app/**"
       - "scripts/**"
