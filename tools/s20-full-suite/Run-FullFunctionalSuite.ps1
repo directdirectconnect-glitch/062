@@ -156,7 +156,7 @@ function Confirm-Device {
     $script:serial = (($valid[0] -split '\s+')[0]).Trim()
     $model = Invoke-Adb -Arguments @('shell','getprop','ro.product.model')
     Need ($model.Trim() -ceq 'SM-G780G') 'PHONE_MODEL_NOT_S20FE'
-    $installed = Invoke-Adb -Arguments @('shell','pm','path',$ExistingTestPackage')
+    $installed = Invoke-Adb -Arguments @('shell','pm','path',$ExistingTestPackage)
     Need ($installed -match 'package:') 'EXISTING_TEST_PACKAGE_MISSING'
 }
 function Get-Artifact {
