@@ -1,4 +1,4 @@
-#requires -version 5.1
+﻿#requires -version 5.1
 <#
 English Words S20 physical acceptance harness (initial suite).
 Runs against an isolated .s20qa package only; never uninstalls/replaces apps
