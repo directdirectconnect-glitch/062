@@ -2,7 +2,7 @@ name: Validate S20 physical QA PowerShell source
 
 on:
   push:
-    branches: ['develop/s20-full-regression-suite-v1']
+    branches: ['develop/s20-full-regression-suite-v1', 'ci/fix-s20-powershell-parser-20261205']
     paths:
       - 'tools/s20-full-suite/**'
       - '.github/workflows/s20-full-suite-static.yml'
