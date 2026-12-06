@@ -11,6 +11,7 @@ on:
       - "ci/harden-emulator-cold-pid-20261205"
       - "test/englishwords-1.0.24-embedded-voice-crash"
       - "ci/retest-embedded-voice-kvm-20261206"
+      - "fix/englishwords-1.0.24-espeak-data-copy-20261206"
     paths:
       - "app/**"
       - "scripts/**"
