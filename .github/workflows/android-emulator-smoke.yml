@@ -2,14 +2,22 @@ name: Android emulator startup crash regression
 on:
   workflow_dispatch:
   push:
-    branches: ["build/englishwords-1.0.24", "test/englishwords-1.0.24-embedded-voice-crash"]
+    branches:
+      - "build/englishwords-1.0.24"
+      - "fix/englishwords-1.0.24-lazy-voice"
+      - "fix/englishwords-1.0.24-voice-lifecycle"
+      - "ci/fix-emulator-kvm-boot-44896568634"
+      - "ci/retest-englishwords-1.0.24-voicefix-4973ced4"
+      - "ci/harden-emulator-cold-pid-20261205"
+      - "test/englishwords-1.0.24-embedded-voice-crash"
+      - "ci/retest-embedded-voice-kvm-20261206"
     paths:
       - "app/**"
       - "scripts/**"
       - ".github/workflows/android-emulator-smoke.yml"
 jobs:
   emulator-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -27,29 +35,22 @@ jobs:
       - run: python scripts/install_sherpa_tts_models.py
       - name: Build x86_64 emulator APK
         run: gradle --no-daemon -PenglishWordsAbi=x86_64 :app:assembleDebug
+      - name: Enable KVM
+        run: |
+          test -c /dev/kvm || { echo "KVM missing: NOT_RUN"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
       - name: Boot emulator, launch and monitor for 20 seconds
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 30
           arch: x86_64
           target: google_apis
-          profile: pixel_5
-          emulator-boot-timeout: 600
-          script: |
-            set -e
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb logcat -c
-            adb shell am start -W -n com.example.english1000.offlinevoskqa/com.example.english1000.MainActivity
-            sleep 30
-            adb logcat -d -v time > emulator-full.log
-            grep "EnglishWordsVoiceProbe" emulator-full.log || true
-            adb shell pidof com.example.english1000.offlinevoskqa
-            adb logcat -d -b crash > emulator-crash.log
-            if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; then
-              cat emulator-crash.log
-              exit 1
-            fi
-            echo "EMULATOR_COLD_START_20_SECONDS: PASS"
+          profile: pixel_2
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 2048
+          script: bash scripts/emulator-startup-regression.sh
       - name: Upload crash diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,4 +59,6 @@ jobs:
           path: |
             emulator-crash.log
             emulator-full.log
+            emulator-home-ui.xml
+            emulator-start.log
           if-no-files-found: ignore
