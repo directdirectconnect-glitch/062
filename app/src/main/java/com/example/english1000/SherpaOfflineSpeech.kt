@@ -9,6 +9,8 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /**
@@ -56,13 +58,53 @@ internal class SherpaOfflineSpeech(private val context: Context) {
                     vits = OfflineTtsVitsModelConfig(
                         model = "$base/model.onnx",
                         tokens = "$base/tokens.txt",
-                        dataDir = "$base/espeak-ng-data"
+                        dataDir = ensureEspeakDataDir(base)
                     ),
                     numThreads = 2,
                     debug = false
                 )
             )
         )
+    }
+
+    /**
+     * Sherpa-ONNX VITS expects espeak-ng-data as a real filesystem directory.
+     * APK assets are not filesystem paths; passing an assets-relative path can
+     * make native initialization terminate the process. Copy the verified
+     * bundled directory into app-private storage before creating OfflineTts.
+     */
+    private fun ensureEspeakDataDir(base: String): String {
+        val assetPath = "$base/espeak-ng-data"
+        val target = File(context.filesDir, "sherpa/$assetPath")
+        val marker = File(target.parentFile, "espeak-ng-data.complete")
+        if (!marker.isFile || !target.isDirectory || target.list().isNullOrEmpty()) {
+            target.deleteRecursively()
+            marker.delete()
+            copyAssetTree(assetPath, target)
+            check(target.isDirectory && !target.list().isNullOrEmpty()) {
+                "Bundled espeak-ng-data could not be copied for $base"
+            }
+            marker.writeText("copied")
+        }
+        return target.absolutePath
+    }
+
+    private fun copyAssetTree(assetPath: String, destination: File) {
+        val children = context.assets.list(assetPath) ?: emptyArray()
+        if (children.isEmpty()) {
+            destination.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destination).use { output -> input.copyTo(output) }
+            }
+        } else {
+            destination.mkdirs()
+            children.forEach { child ->
+                require(child != "." && child != ".." && !child.contains('/')) {
+                    "Unsafe asset entry in $assetPath"
+                }
+                copyAssetTree("$assetPath/$child", File(destination, child))
+            }
+        }
     }
 
     /** Speak English first and then Russian; callback runs on worker thread. */
