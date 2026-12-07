@@ -12,6 +12,7 @@ on:
       - "test/englishwords-1.0.24-embedded-voice-crash"
       - "ci/retest-embedded-voice-kvm-20261206"
       - "fix/englishwords-1.0.24-espeak-data-copy-20261206"
+      - "ci/verify-emulator-learn-ui-pid-20261207"
     paths:
       - "app/**"
       - "scripts/**"
@@ -61,5 +62,6 @@ jobs:
             emulator-crash.log
             emulator-full.log
             emulator-home-ui.xml
+            emulator-learn-ui.xml
             emulator-start.log
           if-no-files-found: ignore
