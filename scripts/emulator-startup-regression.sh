@@ -41,13 +41,40 @@ subprocess.run(["adb", "shell", "input", "tap", str((coords[0]+coords[2])//2),
                 str((coords[1]+coords[3])//2)], check=True)
 print("LEARN_BUTTON_TAPPED:", target[0])
 PY
-sleep 30
+sleep 2
+adb shell uiautomator dump /sdcard/englishwords-learn-ui.xml
+adb shell cat /sdcard/englishwords-learn-ui.xml > emulator-learn-ui.xml
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+
+root = ET.parse("emulator-learn-ui.xml").getroot()
+texts = " ".join(
+    node.attrib.get("text", "") + " " + node.attrib.get("content-desc", "")
+    for node in root.iter("node")
+)
+has_learn_title = any(label in texts for label in ("Учить слова", "Learn words"))
+has_start_control = any(label in texts for label in ("Начать обучение", "Start learning"))
+if not has_learn_title or not has_start_control:
+    print("LEARN_UI_TEXT:", texts)
+    raise SystemExit("FAIL: lesson page title or Start learning control not found")
+print("EMULATOR_LEARN_SCREEN_UI: PASS")
+PY
+
+for i in $(seq 1 30); do
+  sleep 1
+  current=$(adb shell pidof com.example.english1000.offlinevoskqa | tr -d '\r')
+  test "$current" = "$pid" || {
+    echo "FAIL: learn-screen PID changed at second $i (expected $pid, got ${current:-<none>})"
+    exit 1
+  }
+done
+
 adb logcat -d -v time > emulator-full.log
 grep "EnglishWordsVoice" emulator-full.log || true
-adb shell pidof com.example.english1000.offlinevoskqa || { echo "FAIL: APP_DIED_AFTER_LEARN"; exit 1; }
 adb logcat -d -b crash > emulator-crash.log
 if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; then
   cat emulator-crash.log
   exit 1
 fi
+echo "EMULATOR_LEARN_SCREEN_SAME_PID_30_SECONDS: PASS"
 echo "EMULATOR_LEARN_SCREEN_30_SECONDS: PASS"
