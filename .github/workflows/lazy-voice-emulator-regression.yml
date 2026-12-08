@@ -5,6 +5,7 @@ on:
       - ci/verify-lazy-voice-coldstart-20261208
       - ci/fix-lazy-voice-emulator-shell-20261208
       - ci/fix-lazy-voice-emulator-scriptfile-20261208
+      - ci/verify-lazy-voice-speech-request-20261208
     paths:
       - .github/workflows/lazy-voice-emulator-regression.yml
       - scripts/lazy-voice-emulator-regression.sh
@@ -39,7 +40,7 @@ jobs:
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-      - name: Cold start, open lesson screen and verify lazy VITS behavior
+      - name: Cold start, verify idle lazy voice, request EN/RU speech and monitor PID
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -59,6 +60,8 @@ jobs:
             emulator-start.log
             emulator-home-ui.xml
             emulator-learn-ui.xml
+            emulator-speech-ui.xml
+            emulator-speech-request.log
             emulator-full.log
             emulator-crash.log
           if-no-files-found: ignore
