@@ -1,0 +1,62 @@
+name: Verify English Words APK #52 metadata
+on:
+  push:
+    branches:
+      - ci/verify-apk52-metadata-20261208
+    paths:
+      - .github/workflows/verify-apk52-metadata.yml
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify-apk52:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download exact APK #52 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/apk52
+          gh api -H 'Accept: application/vnd.github+json' \
+            repos/directdirectconnect-glitch/062/actions/artifacts/15976275783/zip > /tmp/apk52/artifact.zip
+          test -s /tmp/apk52/artifact.zip
+          ZIP_SHA="$(sha256sum /tmp/apk52/artifact.zip | cut -d' ' -f1)"
+          echo "ZIP_SHA256=$ZIP_SHA"
+          test "$ZIP_SHA" = "ee9f0ec600e728b2f9d7deba2f5f7f464b43f3f2bc16cd702a58c9380283190e"
+          unzip -q /tmp/apk52/artifact.zip -d /tmp/apk52/unpacked
+          APK="$(find /tmp/apk52/unpacked -type f -name '*.apk' -print -quit)"
+          test -n "$APK" && test -s "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+      - name: Verify APK SHA-256, package ID and signature
+        run: |
+          set -euo pipefail
+          APK="$APK_PATH"
+          APK_SHA="$(sha256sum "$APK" | cut -d' ' -f1)"
+          echo "APK_SHA256=$APK_SHA"
+          test "$APK_SHA" = "d595ef65efef3ffe5b91994d0dca9dbf2e9cf42f785ce1436053dd7e51f3cf98"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -x "$AAPT" && test -x "$SIGNER"
+          "$AAPT" dump badging "$APK" > /tmp/apk52/badging.txt
+          cat /tmp/apk52/badging.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("/tmp/apk52/badging.txt").read_text()
+          match = re.search(r"^package: name='([^']+)'", text, re.M)
+          if not match:
+              raise SystemExit("FAIL: package ID not found in aapt badging output")
+          package = match.group(1)
+          if not package.startswith("com.example.english1000"):
+              raise SystemExit(f"FAIL: unexpected package ID: {package}")
+          print(f"PACKAGE_ID={package}")
+          PY
+          if ! "$SIGNER" verify --verbose --print-certs "$APK" > /tmp/apk52/signature.txt 2>&1; then
+            cat /tmp/apk52/signature.txt
+            exit 1
+          fi
+          cat /tmp/apk52/signature.txt
+          echo "APK_SIGNATURE_VERIFY=PASS"
