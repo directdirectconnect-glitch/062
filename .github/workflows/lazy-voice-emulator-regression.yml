@@ -6,6 +6,7 @@ on:
       - ci/fix-lazy-voice-emulator-shell-20261208
       - ci/fix-lazy-voice-emulator-scriptfile-20261208
       - ci/verify-lazy-voice-speech-request-20261208
+      - ci/fix-lazy-voice-release-order-20261208
     paths:
       - .github/workflows/lazy-voice-emulator-regression.yml
       - scripts/lazy-voice-emulator-regression.sh
