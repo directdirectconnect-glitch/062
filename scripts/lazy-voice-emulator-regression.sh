@@ -136,22 +136,75 @@ for i in $(seq 1 50); do
     if python3 - <<'PY'
 import re, sys
 log = open("emulator-speech-request.log", encoding="utf-8", errors="replace").read()
-en = log.find("VITS_CREATE_OK language=en")
-ru = log.find("VITS_CREATE_OK language=ru", en + 1)
-writes = [m.start() for m in re.finditer("AUDIOTRACK_WRITE_OK", log)]
-generates = len(re.findall("VITS_GENERATE_OK", log))
-en_write = en >= 0 and ru > en and any(en < p < ru for p in writes)
-ru_write = ru >= 0 and any(p > ru for p in writes)
-releases = ("VITS_RELEASE language=en" in log and "VITS_RELEASE language=ru" in log)
-ok = en >= 0 and ru > en and en_write and ru_write and generates >= 2 and releases
+completed = {"en": 0, "ru": 0}
+last_cycle_complete = {"en": False, "ru": False}
+incomplete_cycles = []
+current = None
+cycle = None
+
+for line in log.splitlines():
+    created = re.search(r"VITS_CREATE_OK language=(en|ru)", line)
+    if created:
+        if current is not None:
+            incomplete_cycles.append({
+                "language": current,
+                "reason": "next model was created before prior model release"
+            })
+        current = created.group(1)
+        cycle = {"generates": 0, "writes": 0, "audio_released": False}
+        last_cycle_complete[current] = False
+        continue
+
+    if current is None:
+        continue
+    if "VITS_GENERATE_OK" in line:
+        cycle["generates"] += 1
+    elif "AUDIOTRACK_WRITE_OK" in line:
+        cycle["writes"] += 1
+    elif "AUDIOTRACK_RELEASED" in line:
+        cycle["audio_released"] = True
+
+    released = re.search(r"VITS_RELEASE language=(en|ru)", line)
+    if released:
+        language = released.group(1)
+        if language != current:
+            incomplete_cycles.append({
+                "language": current,
+                "reason": "release language does not match active model"
+            })
+            current = None
+            cycle = None
+            continue
+        ok = cycle["generates"] > 0 and cycle["writes"] > 0 and cycle["audio_released"]
+        if ok:
+            completed[language] += 1
+        else:
+            incomplete_cycles.append({
+                "language": language,
+                "reason": "model released without generation, AudioTrack write and AudioTrack release",
+                **cycle
+            })
+        last_cycle_complete[language] = ok
+        current = None
+        cycle = None
+
+# A model still active at the end of the current log is not yet a PASS.
+open_cycle = None
+if current is not None:
+    open_cycle = {"language": current, **cycle}
+
+ok = (completed["en"] > 0 and completed["ru"] > 0
+      and last_cycle_complete["en"] and last_cycle_complete["ru"]
+      and not incomplete_cycles and open_cycle is None)
 if not ok:
-    print("VOICE_EVIDENCE:", {
-        "en_create": en >= 0, "ru_create_after_en": ru > en,
-        "audio_writes": len(writes), "en_write": en_write,
-        "ru_write": ru_write, "generates": generates, "both_released": releases
+    print("VOICE_LIFECYCLE_EVIDENCE:", {
+        "completed_cycles": completed,
+        "latest_cycle_complete": last_cycle_complete,
+        "incomplete_cycles": incomplete_cycles,
+        "open_cycle_waiting_for_release": open_cycle
     })
     sys.exit(1)
-print("EN_RU_VITS_AND_AUDIOTRACK_EVIDENCE: PASS")
+print("EN_RU_VITS_AUDIOTRACK_AND_LIFECYCLE_EVIDENCE: PASS")
 PY
     then
       completed=1
