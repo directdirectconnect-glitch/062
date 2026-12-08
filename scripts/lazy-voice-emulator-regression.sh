@@ -4,6 +4,8 @@ set -eu
 : > emulator-start.log
 : > emulator-home-ui.xml
 : > emulator-learn-ui.xml
+: > emulator-speech-ui.xml
+: > emulator-speech-request.log
 : > emulator-full.log
 : > emulator-crash.log
 trap 'adb logcat -d -v time > emulator-full.log 2>&1 || true; adb logcat -d -b crash > emulator-crash.log 2>&1 || true' EXIT
@@ -70,6 +72,7 @@ if not has_title or not has_start:
 print("LAZY_CANDIDATE_LEARN_SCREEN_UI: PASS")
 PY
 
+# Merely opening the Learn screen must not initialize the lazy voice engine.
 for i in $(seq 1 30); do
   sleep 1
   current="$(adb shell pidof "$PKG" | tr -d '\r')"
@@ -85,9 +88,89 @@ if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; th
   cat emulator-crash.log
   exit 1
 fi
-if grep -E 'LAZY_VITS_INIT_BEGIN|VITS_PREPARE_BEGIN' emulator-full.log; then
-  echo "FAIL: VITS initialized before a speech request"
+if grep -E 'LAZY_VITS_INIT_BEGIN|VITS_CREATE_BEGIN|VITS_GENERATE_BEGIN' emulator-full.log; then
+  echo "FAIL: lazy voice initialized before Start learning was requested"
   exit 1
 fi
 echo "LAZY_CANDIDATE_LEARN_SCREEN_SAME_PID_30_SECONDS: PASS"
-echo "LAZY_VITS_NOT_INITIALIZED_BEFORE_SPEECH_REQUEST: PASS"
+echo "LAZY_VITS_NOT_INITIALIZED_DURING_IDLE_LEARN_SCREEN: PASS"
+
+# Start an actual learning session. This is the first action allowed to request speech.
+adb shell input keyevent 24 || true
+python3 - <<'PY'
+import re, subprocess, xml.etree.ElementTree as ET
+subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/englishwords-speech.xml"], check=True)
+subprocess.run(["adb", "shell", "cat", "/sdcard/englishwords-speech.xml"],
+               stdout=open("emulator-speech-ui.xml", "w"), check=True)
+root = ET.parse("emulator-speech-ui.xml").getroot()
+nodes = [(e.attrib.get("text", ""), e.attrib.get("bounds", "")) for e in root.iter("node")]
+target = next(((text, bounds) for text, bounds in nodes
+               if text in ("Начать обучение", "Start learning")), None)
+if target is None:
+    print("SPEECH_UI_NODES:", nodes)
+    raise SystemExit("FAIL: Start learning button not found for explicit speech request")
+coords = [int(v) for v in re.findall("[0-9]+", target[1])]
+subprocess.run(["adb", "shell", "input", "tap", str((coords[0]+coords[2])//2),
+                str((coords[1]+coords[3])//2)], check=True)
+print("START_LEARNING_TAPPED:", target[0])
+PY
+
+speech_pid="$(adb shell pidof "$PKG" | tr -d '\r')"
+test "$speech_pid" = "$pid" || {
+  echo "FAIL: app PID changed immediately after Start learning (expected $pid, got ${speech_pid:-<none>})"
+  exit 1
+}
+echo "SPEECH_REQUEST_PID=$speech_pid"
+
+completed=0
+for i in $(seq 1 50); do
+  sleep 1
+  current="$(adb shell pidof "$PKG" | tr -d '\r')"
+  test "$current" = "$pid" || {
+    echo "FAIL: speech-request PID changed at second $i (expected $pid, got ${current:-<none>})"
+    exit 1
+  }
+  adb logcat -d -v time > emulator-speech-request.log
+  if [ "$i" -ge 20 ] && grep -q 'LAZY_VITS_INIT_BEGIN' emulator-speech-request.log && \
+     grep -q 'LAZY_VITS_INIT_END ready=true' emulator-speech-request.log; then
+    if python3 - <<'PY'
+import re, sys
+log = open("emulator-speech-request.log", encoding="utf-8", errors="replace").read()
+en = log.find("VITS_CREATE_OK language=en")
+ru = log.find("VITS_CREATE_OK language=ru", en + 1)
+writes = [m.start() for m in re.finditer("AUDIOTRACK_WRITE_OK", log)]
+generates = len(re.findall("VITS_GENERATE_OK", log))
+en_write = en >= 0 and ru > en and any(en < p < ru for p in writes)
+ru_write = ru >= 0 and any(p > ru for p in writes)
+releases = ("VITS_RELEASE language=en" in log and "VITS_RELEASE language=ru" in log)
+ok = en >= 0 and ru > en and en_write and ru_write and generates >= 2 and releases
+if not ok:
+    print("VOICE_EVIDENCE:", {
+        "en_create": en >= 0, "ru_create_after_en": ru > en,
+        "audio_writes": len(writes), "en_write": en_write,
+        "ru_write": ru_write, "generates": generates, "both_released": releases
+    })
+    sys.exit(1)
+print("EN_RU_VITS_AND_AUDIOTRACK_EVIDENCE: PASS")
+PY
+    then
+      completed=1
+      break
+    fi
+  fi
+done
+
+if [ "$completed" -ne 1 ]; then
+  echo "FAIL: EN/RU VITS generation and AudioTrack writes did not complete while the same PID survived"
+  tail -n 120 emulator-speech-request.log || true
+  exit 1
+fi
+
+adb logcat -d -v time > emulator-full.log
+adb logcat -d -b crash > emulator-crash.log
+if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; then
+  cat emulator-crash.log
+  exit 1
+fi
+echo "LAZY_VITS_SPEECH_REQUEST_SAME_PID_20_SECONDS: PASS"
+echo "LAZY_VITS_EN_RU_PCM_PLAYBACK: PASS"
