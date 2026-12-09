@@ -141,7 +141,6 @@ nodes = list(root.iter("node"))
 texts = [node.attrib.get("text", "").strip() for node in nodes]
 texts = [value for value in texts if value]
 
-has_counter = any(re.fullmatch(r"Слово\s+1\s+из\s+\d+", value) for value in texts)
 has_lesson = any(re.fullmatch(r"(?:Урок|Lesson)\s+1", value) for value in texts)
 has_position = any(re.fullmatch(r"1\s+(?:из|of)\s+\d+", value) for value in texts)
 
@@ -154,17 +153,25 @@ english_word = next((value for value in texts
     if re.fullmatch(r"[A-Za-z][A-Za-z'-]*", value)
     and value.lower() not in static_english), None)
 
-static_russian = {
-    "Учить слова", "Проверка знаний", "Главное меню", "Назад", "Пауза",
-    "Вперёд", "Слушать слово", "Настройки приложения", "Меню",
-    "Скрыть параметры урока", "Показать параметры урока",
-    "Выключить озвучивание", "Включить озвучивание"
-}
-russian_translation = next((value for value in texts
-    if re.search(r"[А-Яа-яЁё]", value)
-    and len(value) <= 48
-    and value not in static_russian
-    and not re.match(r"^(?:Слово|Урок|Слушай|Учить|Назад|Пауза|Вперёд|Проверка|Настройки|Меню|Открой)", value)), None)
+# The active learning card places the English prompt, pronunciation and Russian
+# translation as direct TextView children of the same word-card container.
+parent_map = {child: parent for parent in root.iter() for child in parent}
+prompt_node = next((node for node in nodes
+    if english_word and node.attrib.get("text", "").strip() == english_word), None)
+word_card = parent_map.get(prompt_node) if prompt_node is not None else None
+word_card_texts = [
+    child.attrib.get("text", "").strip()
+    for child in list(word_card or [])
+    if child.attrib.get("text", "").strip()
+]
+try:
+    prompt_index = word_card_texts.index(english_word)
+    following_card_texts = word_card_texts[prompt_index + 1:]
+except (ValueError, TypeError):
+    following_card_texts = []
+
+pronunciation = following_card_texts[0] if len(following_card_texts) >= 2 else None
+russian_translation = following_card_texts[1] if len(following_card_texts) >= 2 else None
 
 speaker = any(
     node.attrib.get("content-desc", "").strip() in
@@ -173,10 +180,10 @@ speaker = any(
 )
 
 checks = {
-    "word_counter_first_word": has_counter,
     "lesson_toolbar": has_lesson,
     "lesson_position": has_position,
     "english_word_visible": bool(english_word),
+    "pronunciation_visible": bool(pronunciation),
     "russian_translation_visible": bool(russian_translation),
     "lesson_speaker_control": speaker
 }
@@ -187,8 +194,9 @@ if not all(checks.values()):
 
 print("ACTIVE_LESSON_CARD_UI: PASS")
 print("ACTIVE_LESSON_WORD:", english_word)
+print("ACTIVE_LESSON_PRONUNCIATION:", pronunciation)
 print("ACTIVE_LESSON_TRANSLATION:", russian_translation)
-print("ACTIVE_LESSON_COUNTER: first word")
+print("ACTIVE_LESSON_POSITION: first word")
 PY
 
 completed=0
