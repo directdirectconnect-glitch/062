@@ -5,6 +5,7 @@ set -eu
 : > emulator-home-ui.xml
 : > emulator-learn-ui.xml
 : > emulator-speech-ui.xml
+: > emulator-active-lesson-ui.xml
 : > emulator-speech-request.log
 : > emulator-full.log
 : > emulator-crash.log
@@ -121,6 +122,74 @@ test "$speech_pid" = "$pid" || {
   exit 1
 }
 echo "SPEECH_REQUEST_PID=$speech_pid"
+
+# Verify that Start learning opened a real word card, not only the Learn landing page.
+sleep 2
+active_pid="$(adb shell pidof "$PKG" | tr -d '\r')"
+test "$active_pid" = "$pid" || {
+  echo "FAIL: app PID changed before active lesson UI check (expected $pid, got ${active_pid:-<none>})"
+  exit 1
+}
+adb shell uiautomator dump /sdcard/englishwords-active-lesson.xml
+adb shell cat /sdcard/englishwords-active-lesson.xml > emulator-active-lesson-ui.xml
+python3 - <<'PY'
+import re
+import xml.etree.ElementTree as ET
+
+root = ET.parse("emulator-active-lesson-ui.xml").getroot()
+nodes = list(root.iter("node"))
+texts = [node.attrib.get("text", "").strip() for node in nodes]
+texts = [value for value in texts if value]
+
+has_counter = any(re.fullmatch(r"Слово\s+1\s+из\s+\d+", value) for value in texts)
+has_lesson = any(re.fullmatch(r"(?:Урок|Lesson)\s+1", value) for value in texts)
+has_position = any(re.fullmatch(r"1\s+(?:из|of)\s+\d+", value) for value in texts)
+
+static_english = {
+    "pause", "pause listening", "resume listening", "next", "previous",
+    "start", "start learning", "start check", "learn words", "knowledge check",
+    "mute", "unmute", "listen", "listen to word", "menu", "settings"
+}
+english_word = next((value for value in texts
+    if re.fullmatch(r"[A-Za-z][A-Za-z'-]*", value)
+    and value.lower() not in static_english), None)
+
+static_russian = {
+    "Учить слова", "Проверка знаний", "Главное меню", "Назад", "Пауза",
+    "Вперёд", "Слушать слово", "Настройки приложения", "Меню",
+    "Скрыть параметры урока", "Показать параметры урока",
+    "Выключить озвучивание", "Включить озвучивание"
+}
+russian_translation = next((value for value in texts
+    if re.search(r"[А-Яа-яЁё]", value)
+    and len(value) <= 48
+    and value not in static_russian
+    and not re.match(r"^(?:Слово|Урок|Слушай|Учить|Назад|Пауза|Вперёд|Проверка|Настройки|Меню|Открой)", value)), None)
+
+speaker = any(
+    node.attrib.get("content-desc", "").strip() in
+    ("Выключить озвучивание", "Включить озвучивание", "Mute lesson audio", "Unmute lesson audio")
+    for node in nodes
+)
+
+checks = {
+    "word_counter_first_word": has_counter,
+    "lesson_toolbar": has_lesson,
+    "lesson_position": has_position,
+    "english_word_visible": bool(english_word),
+    "russian_translation_visible": bool(russian_translation),
+    "lesson_speaker_control": speaker
+}
+if not all(checks.values()):
+    print("ACTIVE_LESSON_UI_TEXTS:", texts)
+    print("ACTIVE_LESSON_UI_CHECKS:", checks)
+    raise SystemExit("FAIL: active learning word card is incomplete or not visible")
+
+print("ACTIVE_LESSON_CARD_UI: PASS")
+print("ACTIVE_LESSON_WORD:", english_word)
+print("ACTIVE_LESSON_TRANSLATION:", russian_translation)
+print("ACTIVE_LESSON_COUNTER: first word")
+PY
 
 completed=0
 for i in $(seq 1 50); do
