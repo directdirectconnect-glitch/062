@@ -302,5 +302,12 @@ if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; th
   cat emulator-crash.log
   exit 1
 fi
+# Offline-only guard: the app process must not initialize Android's system Google TTS.
+# A TextToSpeech binding from this app PID can trigger voice-pack downloads by the system service.
+if grep -E "TextToSpeech.*\([[:space:]]*${pid}\).*com\.google\.android\.tts" emulator-full.log; then
+  echo "FAIL: app process bound to com.google.android.tts; offline-only policy violated"
+  exit 1
+fi
+echo "OFFLINE_SYSTEM_TTS_NOT_INITIALIZED: PASS"
 echo "LAZY_VITS_SPEECH_REQUEST_SAME_PID_20_SECONDS: PASS"
 echo "LAZY_VITS_EN_RU_PCM_PLAYBACK: PASS"
