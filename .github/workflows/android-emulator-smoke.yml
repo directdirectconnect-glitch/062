@@ -2,14 +2,23 @@ name: Android emulator startup crash regression
 on:
   workflow_dispatch:
   push:
-    branches: ["build/englishwords-1.0.24", "fix/englishwords-1.0.24-lazy-voice", "fix/englishwords-1.0.24-voice-lifecycle"]
+    branches:
+      - "build/**"
+      - "ci/**"
+      - "fix/**"
+      - "test/**"
+      - "feature/**"
+      - "develop/**"
+      - "integration/**"
     paths:
       - "app/**"
       - "scripts/**"
       - ".github/workflows/android-emulator-smoke.yml"
+permissions:
+  contents: read
 jobs:
   emulator-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +36,13 @@ jobs:
       - run: python scripts/install_sherpa_tts_models.py
       - name: Build x86_64 emulator APK
         run: gradle --no-daemon -PenglishWordsAbi=x86_64 :app:assembleDebug
-      - name: Boot emulator, launch and monitor for 20 seconds
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "KVM missing: NOT_RUN"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Cold start, verify 20-second PID survival and lesson screen
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -38,13 +53,33 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 2048
           script: |
-            set -e
+            set -euo pipefail
+            APP_ID="com.example.english1000.offlinevoskqa"
+            ACTIVITY="$APP_ID/com.example.english1000.MainActivity"
+            : > emulator-full.log
+            : > emulator-crash.log
+            : > emulator-home-ui.xml
+            collect_logs() {
+              adb logcat -d -v time > emulator-full.log 2>/dev/null || true
+              adb logcat -d -b crash > emulator-crash.log 2>/dev/null || true
+            }
+            trap collect_logs EXIT
             adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am force-stop "$APP_ID"
             adb logcat -c
-            adb shell am start -W -n com.example.english1000.offlinevoskqa/com.example.english1000.MainActivity
-            sleep 5
-            adb shell uiautomator dump /sdcard/englishwords-ui.xml
-            adb shell cat /sdcard/englishwords-ui.xml > emulator-home-ui.xml
+            adb shell am start -W -n "$ACTIVITY"
+            sleep 2
+            PID_START="$(adb shell pidof "$APP_ID" | tr -d '\r')"
+            test -n "$PID_START" || { echo "FAIL: no PID after cold start"; exit 1; }
+            sleep 20
+            PID_20="$(adb shell pidof "$APP_ID" | tr -d '\r')"
+            test "$PID_START" = "$PID_20" || {
+              echo "FAIL: process did not survive 20 seconds (start=$PID_START current=$PID_20)"
+              exit 1
+            }
+            echo "COLD_START_20_SECONDS: PASS PID=$PID_START"
+            adb shell uiautomator dump /sdcard/englishwords-home.xml
+            adb shell cat /sdcard/englishwords-home.xml > emulator-home-ui.xml
             python3 - <<'PY'
             import re, subprocess, xml.etree.ElementTree as ET
             root = ET.parse("emulator-home-ui.xml").getroot()
@@ -54,21 +89,23 @@ jobs:
             if target is None:
                 print("HOME_NODES:", nodes)
                 raise SystemExit("FAIL: Learn Words button not found")
-            coords = [int(v) for v in re.findall("[0-9]+", target[1])]
+            coords = [int(v) for v in re.findall(r"[0-9]+", target[1])]
             subprocess.run(["adb", "shell", "input", "tap", str((coords[0]+coords[2])//2),
                             str((coords[1]+coords[3])//2)], check=True)
             print("LEARN_BUTTON_TAPPED:", target[0])
             PY
             sleep 30
-            adb logcat -d -v time > emulator-full.log
-            grep "EnglishWordsVoice" emulator-full.log || true
-            adb shell pidof com.example.english1000.offlinevoskqa || { echo "FAIL: APP_DIED_AFTER_LEARN"; exit 1; }
-            adb logcat -d -b crash > emulator-crash.log
+            PID_LEARN="$(adb shell pidof "$APP_ID" | tr -d '\r')"
+            test "$PID_START" = "$PID_LEARN" || {
+              echo "FAIL: process changed or died on lesson screen (start=$PID_START current=$PID_LEARN)"
+              exit 1
+            }
+            collect_logs
             if grep -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT' emulator-crash.log; then
-              cat emulator-crash.log
+              echo "FAIL: crash signature found"
               exit 1
             fi
-            echo "EMULATOR_LEARN_SCREEN_30_SECONDS: PASS"
+            echo "LEARN_SCREEN_SAME_PID_30_SECONDS: PASS PID=$PID_START"
       - name: Upload crash diagnostics
         if: always()
         uses: actions/upload-artifact@v4
