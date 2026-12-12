@@ -53,7 +53,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 2048
           script: |
-            set -euo pipefail
+            set -eu
             APP_ID="com.example.english1000.offlinevoskqa"
             ACTIVITY="$APP_ID/com.example.english1000.MainActivity"
             : > emulator-full.log
