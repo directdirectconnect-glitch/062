@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.AudioManager
+import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -12,43 +13,37 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.util.concurrent.Executors
 
 /**
- * English/Russian speech synthesizer using embedded Sherpa-ONNX VITS assets.
- * Both packages must include model.onnx, tokens.txt and espeak-ng-data.
- * The UI must never perform model initialization or inference on its main thread.
+ * Memory-bounded English/Russian speech using bundled Sherpa-ONNX VITS assets.
+ * Asset inspection is cheap and does not initialize native models. Exactly one
+ * language model is loaded on demand, used, and released before the next language.
  */
 internal class SherpaOfflineSpeech(private val context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
-    private var en: OfflineTts? = null
-    private var ru: OfflineTts? = null
+    private var activeModel: OfflineTts? = null
+    private var activeLanguage: String? = null
     @Volatile private var generation = 0
     @Volatile var lastDiagnostic: String = "NOT_TESTED"
         private set
 
     fun prepare(done: (Boolean, String) -> Unit) {
         worker.execute {
+            Log.i(TAG, "LAZY_VITS_ASSET_AUDIT_BEGIN")
             val audit = BundledVoiceAssets.inspect(context)
             if (!audit.ready) {
-                done(false, audit.errors.joinToString("; "))
-                return@execute
-            }
-            try {
-                en?.release()
-                ru?.release()
-                en = null
-                ru = null
-                en = create("en")
-                ru = create("ru")
-                done(true, "Bundled EN/RU voices initialized")
-            } catch (e: Exception) {
-                en?.release(); ru?.release()
-                en = null; ru = null
-                done(false, "Sherpa-ONNX initialization failed: ${e.message}")
+                lastDiagnostic = audit.errors.joinToString("; ")
+                Log.e(TAG, "LAZY_VITS_ASSET_AUDIT_FAIL: $lastDiagnostic")
+                done(false, lastDiagnostic)
+            } else {
+                lastDiagnostic = "BUNDLED_EN_RU_ASSETS_READY"
+                Log.i(TAG, "LAZY_VITS_ASSET_AUDIT_PASS")
+                done(true, "Bundled EN/RU voice assets verified; native model load deferred")
             }
         }
     }
 
     private fun create(language: String): OfflineTts {
         val base = "tts/$language"
+        Log.i(TAG, "VITS_CREATE_BEGIN language=$language")
         return OfflineTts(
             assetManager = context.assets,
             config = OfflineTtsConfig(
@@ -62,27 +57,79 @@ internal class SherpaOfflineSpeech(private val context: Context) {
                     debug = false
                 )
             )
-        )
+        ).also {
+            activeLanguage = language
+            Log.i(TAG, "VITS_CREATE_OK language=$language")
+        }
     }
 
-    /** Speak English first and then Russian; callback runs on worker thread. */
+    private fun modelFor(language: String): OfflineTts {
+        require(language == "en" || language == "ru") { "Unsupported offline language: $language" }
+        if (activeLanguage == language && activeModel != null) return activeModel!!
+        releaseActiveModel()
+        Log.i(TAG, "LAZY_VITS_INIT_BEGIN language=$language")
+        val created = create(language)
+        activeModel = created
+        Log.i(TAG, "LAZY_VITS_INIT_END ready=true language=$language")
+        return created
+    }
+
+    private fun releaseActiveModel() {
+        val model = activeModel ?: return
+        val language = activeLanguage ?: "unknown"
+        runCatching { model.release() }
+        activeModel = null
+        activeLanguage = null
+        Log.i(TAG, "VITS_RELEASE language=$language")
+    }
+
+    /** Speak one phrase with one bundled language model, then release native memory. */
+    fun speak(text: String, language: String, finished: (Boolean) -> Unit) {
+        val id = ++generation
+        worker.execute {
+            try {
+                val model = modelFor(language)
+                val ok = playWithRetry(model, text, id, language)
+                if (ok) lastDiagnostic = "BUNDLED_${language.uppercase()}_PLAYBACK_SUBMITTED"
+                finished(ok)
+            } catch (e: Exception) {
+                lastDiagnostic = "PLAYBACK_ERROR: ${e.javaClass.simpleName}: ${e.message}"
+                Log.e(TAG, lastDiagnostic, e)
+                finished(false)
+            } finally {
+                releaseActiveModel()
+            }
+        }
+    }
+
+    /** Speak English first, then Russian; each native model is released before loading the next. */
     fun speakPair(english: String, russian: String, finished: (Boolean) -> Unit) {
         val id = ++generation
         worker.execute {
-            val first = en
-            val second = ru
-            if (first == null || second == null) {
-                finished(false)
-                return@execute
-            }
             try {
-                if (!playWithRetry(first, english, id, "en")) { finished(false); return@execute }
-                if (!playWithRetry(second, russian, id, "ru")) { finished(false); return@execute }
+                val enModel = modelFor("en")
+                if (!playWithRetry(enModel, english, id, "en")) {
+                    finished(false)
+                    return@execute
+                }
+                releaseActiveModel()
+                if (id != generation) {
+                    finished(false)
+                    return@execute
+                }
+                val ruModel = modelFor("ru")
+                if (!playWithRetry(ruModel, russian, id, "ru")) {
+                    finished(false)
+                    return@execute
+                }
                 lastDiagnostic = "EN_RU_PLAYBACK_SUBMITTED"
                 finished(true)
             } catch (e: Exception) {
                 lastDiagnostic = "PLAYBACK_ERROR: ${e.javaClass.simpleName}: ${e.message}"
+                Log.e(TAG, lastDiagnostic, e)
                 finished(false)
+            } finally {
+                releaseActiveModel()
             }
         }
     }
@@ -92,21 +139,22 @@ internal class SherpaOfflineSpeech(private val context: Context) {
         val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
             lastDiagnostic = "MUTED_MEDIA_VOLUME: $language"
-            return false // Never override user volume or silent preferences.
+            return false
         }
         repeat(2) { attempt ->
             if (id != generation) return false
             try {
-                if (play(tts, text, id)) return true
+                if (play(tts, text, id, language)) return true
             } catch (e: Exception) {
                 lastDiagnostic = "PLAYBACK_RETRY_${attempt + 1}: $language: ${e.message}"
+                Log.w(TAG, lastDiagnostic, e)
             }
         }
         lastDiagnostic = "PLAYBACK_FAILED_AFTER_RETRY: $language"
         return false
     }
 
-    private fun play(tts: OfflineTts, text: String, id: Int): Boolean {
+    private fun play(tts: OfflineTts, text: String, id: Int, language: String): Boolean {
         val audio = tts.generate(text)
         if (audio.samples.isEmpty() || id != generation) {
             lastDiagnostic = "EMPTY_OR_CANCELLED_AUDIO"
@@ -116,6 +164,7 @@ internal class SherpaOfflineSpeech(private val context: Context) {
             lastDiagnostic = "SILENT_SYNTHESIS"
             return false
         }
+        Log.i(TAG, "VITS_GENERATE_OK language=$language samples=${audio.samples.size}")
         val bytes = ByteArray(audio.samples.size * 2)
         audio.samples.forEachIndexed { index, sample ->
             val pcm = (sample.coerceIn(-1f, 1f) * 32767).toInt().toShort().toInt()
@@ -137,6 +186,7 @@ internal class SherpaOfflineSpeech(private val context: Context) {
                     lastDiagnostic = "AUDIOTRACK_SHORT_WRITE: $written/${bytes.size}"
                     return false
                 }
+                Log.i(TAG, "AUDIOTRACK_WRITE_OK language=$language bytes=$written")
                 track.play()
                 while (track.playState == AudioTrack.PLAYSTATE_PLAYING &&
                     track.playbackHeadPosition < audio.samples.size && id == generation) {
@@ -145,15 +195,21 @@ internal class SherpaOfflineSpeech(private val context: Context) {
                 id == generation
             }
         } finally {
-            track.stop()
+            runCatching { track.stop() }
             track.release()
+            Log.i(TAG, "AUDIOTRACK_RELEASED language=$language")
         }
     }
 
     fun stop() { generation++ }
+
     fun close() {
         stop()
-        worker.execute { en?.release(); ru?.release(); en = null; ru = null }
+        worker.execute { releaseActiveModel() }
         worker.shutdown()
+    }
+
+    private companion object {
+        const val TAG = "EnglishWordsOfflineSpeech"
     }
 }
