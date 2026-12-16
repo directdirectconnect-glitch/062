@@ -65,6 +65,31 @@ internal class SherpaOfflineSpeech(private val context: Context) {
         )
     }
 
+    /** Speak one phrase with the bundled language model; never calls Android system TTS. */
+    fun speak(text: String, language: String, finished: (Boolean) -> Unit) {
+        val id = ++generation
+        worker.execute {
+            val model = when (language) {
+                "ru" -> ru
+                "en" -> en
+                else -> null
+            }
+            if (model == null) {
+                lastDiagnostic = "OFFLINE_MODEL_NOT_READY: $language"
+                finished(false)
+                return@execute
+            }
+            try {
+                val ok = playWithRetry(model, text, id, language)
+                if (ok) lastDiagnostic = "BUNDLED_${language.uppercase()}_PLAYBACK_SUBMITTED"
+                finished(ok)
+            } catch (e: Exception) {
+                lastDiagnostic = "PLAYBACK_ERROR: ${e.javaClass.simpleName}: ${e.message}"
+                finished(false)
+            }
+        }
+    }
+
     /** Speak English first and then Russian; callback runs on worker thread. */
     fun speakPair(english: String, russian: String, finished: (Boolean) -> Unit) {
         val id = ++generation
