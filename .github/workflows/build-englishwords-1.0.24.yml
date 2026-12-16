@@ -5,6 +5,7 @@ on:
     branches:
       - "build/englishwords-1.0.24"
       - "ci/artifact-only-no-prerelease-20261215"
+      - "fix/offline-sherpa-only-final-20261216"
 permissions:
   contents: read
 jobs:
