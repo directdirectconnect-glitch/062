@@ -12,9 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.content.res.Configuration
-import android.speech.tts.TextToSpeech
-import android.speech.tts.Voice
-import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -26,7 +23,7 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity() {
     data class Word(
         val id: Int, val en: String, val ru: String, val pron: String,
         val order: Int, val primaryRu: String, val ipaUs: String, val ipaUk: String,
@@ -115,17 +112,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     // Do not let playback or automatic grading continue behind Ask Word/other apps.
     private var resumeLearningAfterForeground = false
     private var resumeAnswerTimerAfterForeground = false
-    private lateinit var tts: TextToSpeech
-    private var ttsReady = false
     private val bundledSpeech by lazy { SherpaOfflineSpeech(this) }
     @Volatile private var bundledSpeechReady = false
-    private var englishOfflineVoices: List<Voice> = emptyList()
-    private var russianOfflineVoices: List<Voice> = emptyList()
-    private val voiceRates = floatArrayOf(0.80f, 0.90f, 1.00f, 1.10f, 1.20f)
-    private lateinit var englishVoiceSpinner: Spinner
-    private lateinit var russianVoiceSpinner: Spinner
-    private lateinit var speedSpinner: Spinner
-    private lateinit var voiceInfo: TextView
     private lateinit var deviceInfo: TextView
     private val vosk by lazy { OfflineVoskEngine(this) }
     private fun packagedOfflineVoice(): Boolean =
@@ -457,7 +445,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         nextDelaySeconds = prefs.getInt("next_delay_seconds", 4)
         voiceResponseSeconds = prefs.getInt("voice_response_seconds", 4)
             .takeIf { it in voiceResponseOptions } ?: 4
-        tts = TextToSpeech(this, this)
         // Do not initialize two large native VITS models during Activity startup.
         // Startup must remain usable even if the offline speech engine cannot initialize.
         // Speech initialization is deferred until a learning session requests playback.
@@ -1009,44 +996,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         formsCheck = CheckBox(this).apply { text = "Показывать формы глагола после ответа"; isChecked = true }
         add(menu, formsCheck, top = 10)
 
-        add(menu, text("ОЗВУЧИВАНИЕ БЕЗ ИНТЕРНЕТА", 16f, navy, true), top = 16)
-        englishVoiceSpinner = spinner(listOf("Загрузка голосов..."))
-        russianVoiceSpinner = spinner(listOf("Загрузка голосов..."))
-        speedSpinner = spinner(listOf("0.80×", "0.90×", "1.00×", "1.10×", "1.20×"))
-        speedSpinner.setSelection(prefs.getInt("speech_speed", 2).coerceIn(0, voiceRates.lastIndex))
-        speedSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                prefs.edit().putInt("speech_speed", position).apply()
-            }
-        }
-        setting(menu, "Английский голос", englishVoiceSpinner)
-        setting(menu, "Русский голос", russianVoiceSpinner)
-        setting(menu, "Скорость произношения", speedSpinner)
-        voiceInfo = text("Загрузка списка установленных голосов...", 13f, muted)
-        add(menu, voiceInfo, top = 7)
-        add(menu, button("Установить офлайн-голоса EN / RU", neutralSurface, blue) {
-            runCatching {
-                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-            }.onFailure {
-                runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
-            }
-        }, top = 8)
-        add(menu, button("Обновить список офлайн-голосов", neutralSurface, blue) {
-            if (::tts.isInitialized && ttsReady) {
-                englishOfflineVoices = offlineVoicesFor(Locale.US)
-                russianOfflineVoices = offlineVoicesFor(Locale("ru", "RU"))
-                updateOfflineVoiceControls()
-                Toast.makeText(this, "EN: ${englishOfflineVoices.size}; RU: ${russianOfflineVoices.size}", Toast.LENGTH_LONG).show()
-            }
-        }, top = 8)
+        add(menu, text("ВСТРОЕННОЕ ОФЛАЙН-ОЗВУЧИВАНИЕ", 16f, navy, true), top = 16)
+        add(menu, text(
+            "Английский и русский синтез выполняются встроенными Sherpa-ONNX VITS моделями. " +
+                "Системный Android TTS и сетевые голосовые службы не используются.",
+            13f, muted
+        ), top = 8)
         add(menu, button("▶ Прослушать английский голос", white, navy) {
             say("Hello! Welcome to English Words.", Locale.US)
         }, 50, 8)
         add(menu, button("▶ Прослушать русский голос", white, navy) {
             say("Привет! Проверяем произношение.", Locale("ru", "RU"))
         }, 50, 6)
-        if (ttsReady) updateOfflineVoiceControls()
         menu.addView(CheckBox(this).apply {
             text = if (uiEnglish) "Show word illustrations" else "Показывать иллюстрации"
             isChecked = prefs.getBoolean("show_illustrations", true)
@@ -1479,7 +1440,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun stopExerciseWork() {
         clearAnswerTimer()
         pauseLearningAudio()
-        tts.stop()
+        
         vosk.stop()
     }
 
@@ -1665,7 +1626,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         familyDialog?.dismiss()
         examplesExpanded = false
         familyExpanded = false
-        tts.stop(); vosk.stop()
+        vosk.stop()
         learningMode = when (modeOverride) {
             "learn" -> true
             "check" -> false
@@ -1868,7 +1829,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         prompt.textSize = when { question(w).length > 20 -> 30f; question(w).length > 13 -> 38f; else -> 52f }
         // The English spelling/pronunciation must not reveal the answer in RU → EN mode.
         pronunciation.text = if (questionDirection == 0) displayPronunciation(w) else "Произношение появится после ответа"
-        status.text = if (ttsReady) "Слушай слово..." else "Озвучивание недоступно; можно отвечать кнопками"
+        status.text = if (bundledSpeechReady) "Слушай слово..." else "Встроенные офлайн-голоса загружаются; можно отвечать кнопками"
         updateExamplesControls(w)
         updateFamilyControl(w)
         if (restoringAnswer) {
@@ -2099,7 +2060,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         audioWatchdogToken++
         learningSequenceId++
         handler.removeCallbacks(learningAdvanceRunnable)
-        if (::tts.isInitialized) tts.stop()
+        
         bundledSpeech.stop()
     }
 
@@ -2192,7 +2153,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
             return
         }
-        if (!lessonSound || !ttsReady || englishOfflineVoices.isEmpty() || russianOfflineVoices.isEmpty()) {
+        if (!lessonSound) {
             status.text = if (uiEnglish)
                 "Offline EN/RU speech unavailable; automatic cards continue. Install both offline voices."
             else "Офлайн-озвучивание EN/RU недоступно; автоматическое перелистывание продолжается. Установите оба голоса."
@@ -2271,101 +2232,36 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun advanceToNext() {
         if (!running || !answering) return
         clearAnswerTimer()
-        tts.stop()
+        
         index++
         next()
     }
 
-    private fun offlineVoicesFor(locale: Locale): List<Voice> = runCatching {
-        tts.voices.orEmpty()
-            .filter { it.locale.language == locale.language && !it.isNetworkConnectionRequired }
-            .sortedWith(
-                compareByDescending<Voice> { it.locale.country == locale.country }
-                    .thenByDescending { it.quality }
-                    .thenBy { it.name }
-            )
-    }.getOrDefault(emptyList())
-
-    private fun attachVoiceChoices(spinner: Spinner, voices: List<Voice>, preferenceKey: String) {
-        val choices = if (voices.isEmpty()) {
-            listOf("Офлайн-голоса не установлены")
-        } else {
-            listOf("Лучший доступный офлайн-голос") +
-                voices.map { "${it.locale.toLanguageTag()} · ${it.name}" }
-        }
-        spinner.onItemSelectedListener = null
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, choices)
-        spinner.isEnabled = voices.isNotEmpty()
-        val savedName = prefs.getString(preferenceKey, null)
-        val index = voices.indexOfFirst { it.name == savedName }
-        spinner.setSelection(if (index >= 0) index + 1 else 0)
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val editor = prefs.edit()
-                if (position == 0 || voices.isEmpty()) editor.remove(preferenceKey)
-                else editor.putString(preferenceKey, voices[position - 1].name)
-                editor.apply()
-            }
-        }
-    }
-
-    private fun updateOfflineVoiceControls() {
-        if (!::englishVoiceSpinner.isInitialized || !::voiceInfo.isInitialized) return
-        attachVoiceChoices(englishVoiceSpinner, englishOfflineVoices, "voice_en")
-        attachVoiceChoices(russianVoiceSpinner, russianOfflineVoices, "voice_ru")
-        voiceInfo.text = if (englishOfflineVoices.isEmpty() || russianOfflineVoices.isEmpty()) {
-            "Для отсутствующего языка установи офлайн-голос через настройки " +
-                "синтеза речи Android. Приложение не переключается на сетевые голоса."
-        } else {
-            "Выбираются только установленные голоса, не требующие интернета. " +
-                "Пол и естественность голоса зависят от установленного речевого движка."
-        }
-    }
-
     private fun say(value: String, locale: Locale, done: (() -> Unit)? = null) {
-        if (!ttsReady) {
-            status.text = "Голосовой движок ещё не готов. Ответь кнопками или повтори позже"
-            done?.invoke()
-            return
-        }
-        val available = if (locale.language == "ru") russianOfflineVoices else englishOfflineVoices
-        val preferenceKey = if (locale.language == "ru") "voice_ru" else "voice_en"
-        val savedName = prefs.getString(preferenceKey, null)
-        val voice = available.firstOrNull { it.name == savedName } ?: available.firstOrNull()
-        if (voice == null) {
-            status.text = "Нет установленного офлайн-голоса для языка ${locale.language}. " +
-                "Добавь голос в настройках синтеза речи Android."
-            done?.invoke()
-            return
-        }
-
-        tts.stop()
-        if (tts.setVoice(voice) != TextToSpeech.SUCCESS) {
-            status.text = "Не удалось включить офлайн-голос ${voice.name}"
-            done?.invoke()
-            return
-        }
-        val speedIndex = if (::speedSpinner.isInitialized) speedSpinner.selectedItemPosition else 2
-        tts.setSpeechRate(voiceRates[speedIndex.coerceIn(0, voiceRates.lastIndex)])
-        val utterance = "utt_${System.nanoTime()}"
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) {}
-            override fun onDone(id: String) {
-                if (id == utterance && done != null) handler.post { done() }
-            }
-            override fun onError(id: String) {
-                if (id == utterance) handler.post {
-                    status.text = "Ошибка воспроизведения офлайн-голоса"
+        val language = if (locale.language == "ru") "ru" else "en"
+        fun playBundled() {
+            bundledSpeech.speak(value, language) { success ->
+                runOnUiThread {
+                    if (!success) status.text = "Офлайн-озвучивание недоступно: ${bundledSpeech.lastDiagnostic}"
                     done?.invoke()
                 }
             }
-        })
-        if (tts.speak(value, TextToSpeech.QUEUE_FLUSH, null, utterance) == TextToSpeech.ERROR) {
-            status.text = "Голос недоступен. Проверь офлайн-пакет языка."
-            done?.invoke()
+        }
+        if (bundledSpeechReady) {
+            playBundled()
+            return
+        }
+        status.text = if (uiEnglish) "Loading bundled offline voice…" else "Загрузка встроенного офлайн-голоса…"
+        bundledSpeech.prepare { ready, detail ->
+            bundledSpeechReady = ready
+            if (ready) playBundled()
+            else runOnUiThread {
+                status.text = "Офлайн-голос недоступен: $detail"
+                done?.invoke()
+            }
         }
     }
+
     private fun listenNow() {
         if (page != Page.CHECK || checkPaused || !running || method != 0 || answering) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -2373,7 +2269,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         val word = current ?: return
-        tts.stop()
+        
         val spokenLanguage = if (questionDirection == 0) "ru" else "en"
         val responseMillis = voiceResponseSeconds * 1_000L
         vosk.listen(spokenLanguage, responseMillis, includeAlternatives = true,
@@ -2501,14 +2397,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 else "\nТекущий блок · ошибки: ${pendingBlockErrors.size}"
             } else ""
     }
-    override fun onInit(statusCode: Int) {
-        ttsReady = statusCode == TextToSpeech.SUCCESS
-        if (ttsReady) {
-            englishOfflineVoices = offlineVoicesFor(Locale.US)
-            russianOfflineVoices = offlineVoicesFor(Locale("ru", "RU"))
-        }
-        runOnUiThread { updateOfflineVoiceControls() }
-    }
     /**
      * Starting a review never silently overwrites the ongoing lesson.
      * Reviews use manual assessment because speech recognizer failures are ambiguous.
@@ -2564,7 +2452,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pauseLearningAudio()
         examplesDialog?.dismiss()
         familyDialog?.dismiss()
-        tts.stop()
+        
         vosk.stop()
         examplesExpanded = false
         familyExpanded = false
@@ -2873,7 +2761,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         resumeAnswerTimerAfterForeground = page == Page.CHECK && !checkPaused && running && !learningMode && answering
         clearAnswerTimer()
         pauseLearningAudio()
-        if (::tts.isInitialized) tts.stop()
+        
         vosk.stop()
         persistActiveSession(commitNow = true)
         super.onPause()
@@ -3018,7 +2906,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         familyDialog?.dismiss()
         pauseLearningAudio()
         bundledSpeech.close()
-        vosk.release(); tts.stop(); tts.shutdown()
+        vosk.release()
         super.onDestroy()
     }
 }
